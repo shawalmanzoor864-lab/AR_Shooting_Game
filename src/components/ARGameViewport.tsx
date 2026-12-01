@@ -67,6 +67,7 @@ export interface GameControllerHandle {
   lookAtFeetSim: () => void;
   turnAroundSim: () => void;
   switchCameraFacing: () => void;
+  retryCamera: () => void;
   enableSensors: () => Promise<boolean>;
 }
 
@@ -237,6 +238,7 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
 
     // 5. Mutable simulation state
     let cameraActive = false;
+    let cameraError: string | null = null;
     let currentStream: MediaStream | null = null;
     let activeTargets: ActiveTarget[] = [];
     let particles: BulletParticle[] = [];
@@ -299,35 +301,102 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
       roughness: 0.2,
     });
 
-    // Camera startup
+    // Camera startup (back camera first, with graceful fallbacks + readable errors)
+    let cameraStarting = false;
+    const describeCameraError = (err: unknown): string => {
+      const name = err instanceof DOMException || err instanceof Error ? err.name : '';
+      if (!window.isSecureContext) return 'Camera needs HTTPS (open the https:// link)';
+      if (name === 'NotAllowedError' || name === 'SecurityError')
+        return 'Camera permission blocked - allow Camera in browser site settings, then tap Enable Camera';
+      if (name === 'NotFoundError' || name === 'OverconstrainedError')
+        return 'No camera found on this device';
+      if (name === 'NotReadableError' || name === 'AbortError')
+        return 'Camera is busy - close other apps/tabs using it, then tap Enable Camera';
+      return 'Camera could not start - tap Enable Camera';
+    };
+
     const startCamera = async (facing: 'environment' | 'user') => {
+      if (cameraStarting) return;
+      cameraStarting = true;
       if (currentStream) {
+        currentStream.getTracks().forEach((t) => (t.onended = null));
         currentStream.getTracks().forEach((t) => t.stop());
         currentStream = null;
       }
       cameraActive = false;
+      cameraError = null;
       try {
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          cameraError = window.isSecureContext
+            ? 'Camera is not supported in this browser'
+            : 'Camera needs HTTPS (open the https:// link)';
+          fallbackBackdrop.visible = true;
           return;
         }
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: facing },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
+
+        // Try exact facing first (forces real back camera), then ideal, then any camera
+        const attempts: MediaStreamConstraints[] = [
+          {
+            video: {
+              facingMode: { exact: facing },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: false,
           },
-          audio: false,
-        });
+          { video: { facingMode: { ideal: facing } }, audio: false },
+          { video: true, audio: false },
+        ];
+
+        let stream: MediaStream | null = null;
+        let lastErr: unknown = null;
+        for (const constraints of attempts) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia(constraints);
+            break;
+          } catch (e) {
+            lastErr = e;
+            const n = e instanceof Error ? e.name : '';
+            // Permission denied / busy camera: retrying with other constraints will not help
+            if (n === 'NotAllowedError' || n === 'SecurityError' || n === 'NotReadableError') break;
+          }
+        }
+        if (!stream) throw lastErr ?? new Error('no stream');
+
         currentStream = stream;
+        stream.getVideoTracks().forEach((t) => {
+          t.onended = () => {
+            cameraActive = false;
+          };
+        });
+        videoEl.muted = true;
+        videoEl.setAttribute('playsinline', 'true');
         videoEl.srcObject = stream;
-        await videoEl.play();
+        try {
+          await videoEl.play();
+        } catch {
+          // autoplay quirks: a muted video with a live stream still starts on next frame
+        }
         cameraActive = true;
         fallbackBackdrop.visible = false;
-      } catch {
+      } catch (err) {
         cameraActive = false;
+        cameraError = describeCameraError(err);
         fallbackBackdrop.visible = true;
+      } finally {
+        cameraStarting = false;
       }
     };
+
+    // Restart camera if the browser killed it (tab switch, permission dialog, app switch)
+    const onVisibility = () => {
+      if (document.visibilityState !== 'visible' || disposed) return;
+      const track = currentStream?.getVideoTracks()[0];
+      if (!currentStream || !track || track.readyState === 'ended') {
+        startCamera(cameraFacingRef.current);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
 
     // Init MediaPipe + Camera
     mpTracker.init();
@@ -506,6 +575,11 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
         const next = cameraFacingRef.current === 'environment' ? 'user' : 'environment';
         cameraFacingRef.current = next;
         startCamera(next);
+      },
+      retryCamera: () => {
+        const track = currentStream?.getVideoTracks()[0];
+        if (cameraActive && track && track.readyState === 'live') return;
+        startCamera(cameraFacingRef.current);
       },
       enableSensors: () => spatialTracker.enableSensors(),
     };
@@ -1120,7 +1194,7 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
           outOfBoundsReason,
           cameraActive,
           mediapipeReady: mpTracker.isReady(),
-          mediapipeError: mpTracker.getError(),
+          mediapipeError: cameraError ?? mpTracker.getError(),
           gyroActive: spatialTracker.isGyroActive(),
           offscreenDirection,
           offscreenCount,
@@ -1154,6 +1228,7 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('resize', onResize);
+      document.removeEventListener('visibilitychange', onVisibility);
 
       if (currentStream) {
         currentStream.getTracks().forEach((t) => t.stop());

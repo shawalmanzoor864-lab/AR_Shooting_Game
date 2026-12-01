@@ -77,6 +77,7 @@ export default function App() {
 
   const startMission = useCallback(async (idx: number) => {
     audioEngine.unlock();
+    controllerRef.current?.retryCamera();
     await controllerRef.current?.enableSensors();
     setLevelIndex(idx);
     controllerRef.current?.startLevel(idx);
@@ -113,9 +114,9 @@ export default function App() {
 
       {/* TOP HUD BAR (Playing State) */}
       {phase === 'playing' && (
-        <header className="pointer-events-none absolute top-0 inset-x-0 z-20 flex items-start justify-between gap-3 p-3 sm:p-5">
+        <header className="pointer-events-none absolute top-0 inset-x-0 z-20 flex flex-wrap items-start justify-between gap-2 p-2 sm:gap-3 sm:p-5">
           {/* Left: Level & Score */}
-          <div className="pointer-events-auto bg-[#0C121B]/85 border border-slate-700/70 rounded-xl px-4 py-2.5 shadow-lg">
+          <div className="pointer-events-auto min-w-0 bg-[#0C121B]/85 border border-slate-700/70 rounded-xl px-3 py-2 sm:px-4 sm:py-2.5 shadow-lg">
             <div className="flex items-center gap-2 text-xs text-slate-400">
               <span className="font-semibold text-cyan-400">
                 Level {currentLevel.id} of {GAME_LEVELS.length}
@@ -148,7 +149,7 @@ export default function App() {
           </div>
 
           {/* Right: Utility Action Controls */}
-          <div className="pointer-events-auto flex items-center gap-2">
+          <div className="pointer-events-auto ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => controllerRef.current?.recenter()}
@@ -327,9 +328,13 @@ export default function App() {
                 <Hand className="w-3.5 h-3.5 text-cyan-400" />
                 {hud.gesture.isGunPose
                   ? 'Hand Gun Active'
-                  : simModeEnabled
-                    ? 'Desktop Aim Ready'
-                    : 'Form Gun Gesture'}
+                  : hud.gesture.handDetected
+                    ? 'Point Index & Curl Others'
+                    : hud.cameraActive && !simModeEnabled
+                      ? 'Show hand (30-40 cm)'
+                      : simModeEnabled
+                        ? 'Desktop Aim Ready'
+                        : 'Form Gun Gesture'}
               </span>
               <span className="font-mono-num text-slate-400">
                 {hud.aimInfo.hasTargetLock
@@ -348,6 +353,23 @@ export default function App() {
                 />
               </div>
             </div>
+
+            {!hud.cameraActive && (
+              <div className="mt-2 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => controllerRef.current?.retryCamera()}
+                  className="shrink-0 rounded-lg bg-cyan-600 hover:bg-cyan-500 px-3 py-1.5 text-[11px] font-semibold text-white"
+                >
+                  Enable Camera
+                </button>
+                {hud.mediapipeError && (
+                  <span className="text-[10px] leading-tight text-amber-300">
+                    {hud.mediapipeError}
+                  </span>
+                )}
+              </div>
+            )}
 
             <div className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-400">
               <span>{hud.cameraActive ? 'Camera AR' : 'Training Range'}</span>
