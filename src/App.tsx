@@ -438,21 +438,21 @@ export default function App() {
 
       {/* MAIN MENU / CALIBRATION LOBBY */}
       {phase === 'menu' && (
-        <div className="absolute inset-0 z-30 flex items-center justify-center p-4 bg-[#090D12]/80 overflow-y-auto">
-          <div className="w-full max-w-3xl bg-[#0F1622] border border-slate-700/80 rounded-2xl p-6 sm:p-8 shadow-2xl">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-5">
+        <div className="absolute inset-0 z-30 flex items-start sm:items-center justify-center p-2 sm:p-4 bg-[#090D12]/80 overflow-y-auto">
+          <div className="flex flex-col w-full max-w-3xl bg-[#0F1622] border border-slate-700/80 rounded-2xl p-4 pb-28 sm:p-8 sm:pb-8 shadow-2xl">
+            <div className="order-1 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800 pb-4 sm:pb-5">
               <div>
                 <div className="text-xs font-medium text-cyan-400">
                   Augmented Reality Gesture Range
                 </div>
-                <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-white mt-1">
+                <h1 className="font-display text-2xl sm:text-4xl font-bold tracking-tight text-white mt-1">
                   StringShot AR
                 </h1>
               </div>
               <button
                 type="button"
                 onClick={() => startMission(levelIndex)}
-                className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-base transition-colors whitespace-nowrap shrink-0"
+                className="hidden sm:inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-base transition-colors whitespace-nowrap shrink-0"
               >
                 <Crosshair className="w-5 h-5" />
                 Launch Level {levelIndex + 1}
@@ -460,7 +460,7 @@ export default function App() {
             </div>
 
             {/* 3 Core Gesture & Guardian Rules */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-6">
+            <div className="order-3 sm:order-2 grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 mt-5 sm:mt-6">
               <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-4">
                 <div className="text-xs font-semibold text-cyan-400">01. Pistol Hand Grip</div>
                 <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">
@@ -482,7 +482,7 @@ export default function App() {
             </div>
 
             {/* 5-Level Selector */}
-            <div className="mt-6">
+            <div className="order-2 sm:order-3 mt-4 sm:mt-6">
               <div className="flex items-center justify-between mb-3">
                 <h2 className="font-display text-base font-semibold text-white">
                   Select Mission (5 Levels)
@@ -491,7 +491,7 @@ export default function App() {
                   {hud.cameraActive ? 'Live Camera Ready' : 'Range Simulator Fallback Ready'}
                 </span>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 sm:gap-2.5">
                 {GAME_LEVELS.map((lvl, idx) => {
                   const selected = idx === levelIndex;
                   return (
@@ -523,6 +523,18 @@ export default function App() {
                 {currentLevel.briefing}
               </p>
             </div>
+          </div>
+
+          {/* Always-visible Launch bar for phones */}
+          <div className="sm:hidden fixed bottom-0 inset-x-0 z-40 px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-[#090D12] via-[#090D12]/95 to-transparent">
+            <button
+              type="button"
+              onClick={() => startMission(levelIndex)}
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-xl bg-amber-500 active:bg-amber-400 text-slate-950 font-display font-bold text-base shadow-lg"
+            >
+              <Crosshair className="w-5 h-5" />
+              Start Level {levelIndex + 1} - {currentLevel.title}
+            </button>
           </div>
         </div>
       )}
