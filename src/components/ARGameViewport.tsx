@@ -108,6 +108,7 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const debugRef = useRef<HTMLDivElement | null>(null);
 
   // Sync latest React props into refs so the WebGL loop never restarts on UI changes
   const phaseRef = useRef<GamePhase>(phase);
@@ -806,6 +807,11 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
 
     let lastFeetSeenMs = 0;
 
+    // Open the game with ?debug=1 at the end of the URL to see live gesture values
+    const debugEl: HTMLDivElement | null =
+      debugRef.current && /[?&]debug/.test(window.location.search) ? debugRef.current : null;
+    if (debugEl) debugEl.style.display = 'block';
+
     const tick = () => {
       if (disposed) return;
       const delta = Math.min(clock.getDelta(), 0.08);
@@ -862,6 +868,13 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
         ? mpState.recoilTriggered
         : useSimGun && simRecoilQueue;
       simRecoilQueue = false;
+
+      if (debugEl) {
+        debugEl.textContent =
+          `cam:${cameraActive ? 'ON' : 'OFF'} mp:${mpTracker.isReady() ? 'ready' : 'loading'} gunModel:${gunRig ? 'loaded' : 'NOT LOADED'} phase:${curPhase}\n` +
+          `${mpTracker.debugText}\n` +
+          `mpGunPose:${mpState.isGunPose} effGun:${effectiveGunPose} feetMode:${isLookingAtFeet} pitch:${cameraPitch.toFixed(2)}`;
+      }
 
       // 1. Guardian Square Box Visibility & Boundary Check
       guardianBox.root.visible = isLookingAtFeet;
@@ -1253,6 +1266,11 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#090D12]">
       {/* Live Rear/Front Camera AR Video Feed */}
+      <div
+        ref={debugRef}
+        style={{ display: 'none' }}
+        className="pointer-events-none absolute left-1 bottom-28 z-30 max-w-[96%] whitespace-pre-wrap rounded bg-black/75 px-2 py-1 font-mono text-[10px] leading-tight text-lime-300"
+      />
       <video
         ref={videoRef}
         playsInline
