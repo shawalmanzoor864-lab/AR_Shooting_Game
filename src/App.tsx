@@ -67,7 +67,10 @@ export default function App() {
   const [phase, setPhase] = useState<GamePhase>('menu');
   const [levelIndex, setLevelIndex] = useState<number>(0);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
-  const [simModeEnabled, setSimModeEnabled] = useState<boolean>(true);
+  // Touch phones: real hand gesture only (sim gun is for desktop testing)
+  const [simModeEnabled, setSimModeEnabled] = useState<boolean>(
+    () => !(typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches),
+  );
   const [cameraFacing, setCameraFacing] = useState<'environment' | 'user'>('environment');
   const [muted, setMuted] = useState<boolean>(false);
   const [showSimControls, setShowSimControls] = useState<boolean>(false);
@@ -190,9 +193,9 @@ export default function App() {
 
       {/* RIGHT-SIDE ERGONOMIC RELOAD BUTTON & 20-BULLET MAGAZINE */}
       {phase === 'playing' && (
-        <aside className="pointer-events-auto absolute right-3 sm:right-5 top-1/2 -translate-y-1/2 z-20 flex flex-col items-center gap-2.5 bg-[#0C121B]/90 border border-slate-700/80 rounded-2xl p-3 shadow-xl">
+        <aside className="pointer-events-auto absolute right-2 sm:right-5 top-[40%] sm:top-1/2 -translate-y-1/2 z-20 flex flex-col items-center gap-1.5 sm:gap-2.5 bg-[#0C121B]/85 border border-slate-700/80 rounded-xl sm:rounded-2xl p-1.5 sm:p-3 shadow-xl">
           <div className="text-center">
-            <div className="text-[11px] font-medium text-slate-400">Ammo</div>
+            <div className="hidden sm:block text-[11px] font-medium text-slate-400">Ammo</div>
             <div
               className={`font-mono-num text-xl font-bold ${
                 hud.ammo === 0
@@ -208,7 +211,7 @@ export default function App() {
           </div>
 
           {/* 20-Bullet Visual Magazine Stack (2 columns of 10) */}
-          <div className="grid grid-cols-2 gap-1 px-1 py-1 bg-slate-950/70 rounded-lg border border-slate-800">
+          <div className="hidden sm:grid grid-cols-2 gap-1 px-1 py-1 bg-slate-950/70 rounded-lg border border-slate-800">
             {Array.from({ length: hud.maxAmmo }).map((_, idx) => {
               const filled = idx < hud.ammo;
               return (
@@ -230,7 +233,7 @@ export default function App() {
             type="button"
             onClick={() => controllerRef.current?.reload()}
             disabled={hud.isReloading || hud.ammo === hud.maxAmmo}
-            className={`w-full min-h-[44px] px-3 py-2.5 rounded-xl font-display text-xs font-bold tracking-wide transition-colors whitespace-nowrap ${
+            className={`w-full min-h-[34px] sm:min-h-[44px] px-2 sm:px-3 py-1.5 sm:py-2.5 rounded-lg sm:rounded-xl font-display text-[11px] sm:text-xs font-bold tracking-wide transition-colors whitespace-nowrap ${
               hud.isReloading
                 ? 'bg-amber-500/20 text-amber-300 border border-amber-500/50 cursor-wait'
                 : hud.ammo === 0
@@ -251,13 +254,13 @@ export default function App() {
 
       {/* FLOOR GUARDIAN BOX NOTICE (Only Visible When Camera Points Down At Feet) */}
       {phase === 'playing' && hud.isLookingAtFeet && (
-        <div className="pointer-events-none absolute top-24 left-1/2 -translate-x-1/2 z-20 px-4 py-2 rounded-xl bg-[#0C121B]/90 border border-cyan-500/50 text-center shadow-lg">
-          <div className="font-display text-sm font-semibold text-cyan-300">
+        <div className="pointer-events-none absolute top-36 sm:top-24 left-1/2 -translate-x-1/2 z-20 max-w-[78vw] px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-[#0C121B]/90 border border-cyan-500/50 text-center shadow-lg">
+          <div className="font-display text-xs sm:text-sm font-semibold text-cyan-300">
             {hud.boxDistanceNormalized > 0.75
               ? 'Boundary Warning — Step Back Inside Box'
               : 'Standing Square Box Active'}
           </div>
-          <div className="text-xs text-slate-300 mt-0.5">
+          <div className="hidden sm:block text-xs text-slate-300 mt-0.5">
             Keep both feet inside the square perimeter. Tilt phone up to resume shooting.
           </div>
         </div>
@@ -265,7 +268,7 @@ export default function App() {
 
       {/* OFF-SCREEN DIRECTIONAL TARGET CUE (Level 3 / Level 4 Rear Search / Level 5) */}
       {phase === 'playing' && !hud.isLookingAtFeet && hud.offscreenDirection && (
-        <div className="pointer-events-none absolute top-24 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0C121B]/90 border border-amber-500/60 text-amber-300 shadow-lg">
+        <div className="pointer-events-none absolute top-36 sm:top-24 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-[#0C121B]/90 border border-amber-500/60 text-amber-300 shadow-lg">
           {hud.offscreenDirection === 'left' && (
             <>
               <ArrowLeft className="w-4 h-4" />
@@ -297,7 +300,7 @@ export default function App() {
       {phase === 'playing' && hud.lastHitFeedback && (
         <div
           key={hud.lastHitFeedback.id}
-          className="pointer-events-none absolute top-36 left-1/2 -translate-x-1/2 z-20 text-center animate-bounce"
+          className="pointer-events-none absolute top-48 sm:top-36 left-1/2 -translate-x-1/2 z-20 text-center animate-bounce"
         >
           <span
             className={`font-display text-lg font-bold ${
@@ -322,7 +325,7 @@ export default function App() {
       {phase === 'playing' && (
         <div className="pointer-events-none absolute bottom-3 inset-x-3 sm:inset-x-5 z-20 flex flex-col sm:flex-row items-start sm:items-end justify-between gap-3">
           {/* Bottom-Left: Real Hand Gesture & Aim Status */}
-          <div className="pointer-events-auto bg-[#0C121B]/85 border border-slate-700/70 rounded-xl px-3.5 py-2.5 text-xs max-w-xs w-full sm:w-auto">
+          <div className="pointer-events-auto bg-[#0C121B]/85 border border-slate-700/70 rounded-xl px-3 py-2 sm:px-3.5 sm:py-2.5 text-[11px] sm:text-xs max-w-[68vw] sm:max-w-xs">
             <div className="flex items-center justify-between gap-4">
               <span className="flex items-center gap-1.5 font-medium text-slate-200">
                 <Hand className="w-3.5 h-3.5 text-cyan-400" />
@@ -371,7 +374,7 @@ export default function App() {
               </div>
             )}
 
-            <div className="mt-1.5 flex items-center gap-2 text-[11px] text-slate-400">
+            <div className="mt-1.5 hidden sm:flex items-center gap-2 text-[11px] text-slate-400">
               <span>{hud.cameraActive ? 'Camera AR' : 'Training Range'}</span>
               <span aria-hidden="true">·</span>
               <span>
@@ -391,7 +394,7 @@ export default function App() {
               onClick={() => setShowSimControls((s) => !s)}
               className="px-3 py-1.5 text-xs font-medium bg-[#0C121B]/85 hover:bg-slate-800 border border-slate-700/70 rounded-lg text-slate-300 transition-colors"
             >
-              {showSimControls ? 'Hide Test Controls' : 'Desktop / Test Controls'}
+              {showSimControls ? 'Hide' : <><span className="sm:hidden">Test</span><span className="hidden sm:inline">Desktop / Test Controls</span></>}
             </button>
 
             {showSimControls && (

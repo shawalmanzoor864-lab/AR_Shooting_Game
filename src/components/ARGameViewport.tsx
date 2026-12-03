@@ -804,6 +804,8 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
       frameId = window.setTimeout(poll, 5);
     };
 
+    let lastFeetSeenMs = 0;
+
     const tick = () => {
       if (disposed) return;
       const delta = Math.min(clock.getDelta(), 0.08);
@@ -814,7 +816,7 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
       // Update camera spatial orientation & position
       spatialTracker.update(camera, delta);
       const cameraPitch = spatialTracker.getCameraPitch(camera);
-      const isLookingAtFeet = cameraPitch < -0.45; // Looking downward ~26°+ toward floor/feet
+      const isLookingDown = cameraPitch < -0.45; // Phone tilted down ~26°+ toward the floor
 
       // Sync backdrop visibility with live camera feed
       fallbackBackdrop.visible = !cameraActive;
@@ -824,7 +826,7 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
       const mpState: HandGestureState = cameraActive
         ? mpTracker.processVideoFrame(videoEl, nowMs, {
             mirrored,
-            checkFeet: isLookingAtFeet && curPhase === 'playing',
+            checkFeet: isLookingDown && curPhase === 'playing',
           })
         : {
             handDetected: false,
@@ -841,6 +843,12 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
             recoilTriggered: false,
             feetScreenPoints: [],
           };
+
+      // Floor box mode only when feet are REALLY seen by the camera (not just when the phone points down).
+      // Without a live camera (desktop simulator) the old tilt-only behaviour is kept.
+      if (mpState.feetScreenPoints.length > 0) lastFeetSeenMs = nowMs;
+      const isLookingAtFeet =
+        isLookingDown && (!cameraActive || nowMs - lastFeetSeenMs < 800);
 
       // Resolve effective gesture (live MediaPipe hand OR desktop sim fallback when hand not visible)
       const useSimGun = simModeRef.current && !mpState.isGunPose && simGunActive;
