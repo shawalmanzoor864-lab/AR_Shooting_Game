@@ -99,6 +99,8 @@ export class MediaPipeGestureTracker {
   private lastRecoilFireMs = 0;
   private cachedFeet: Array<{ x: number; y: number }> = [];
   private lastResult: HandGestureState | null = null;
+  /** Human-readable live detection values (shown by the ?debug=1 overlay) */
+  public debugText = 'tracker: loading';
 
   public async init(): Promise<void> {
     if (this.ready || this.loading) return;
@@ -339,6 +341,7 @@ export class MediaPipeGestureTracker {
     if (!handRes.landmarks || handRes.landmarks.length === 0) {
       this.gunPoseStreak = 0;
       this.handLostStreak++;
+      this.debugText = `hand: NOT DETECTED  delegate:${this.handDelegate}  video:${video.videoWidth}x${video.videoHeight}`;
       // Keep the gun for a short moment if the hand flickers out (common on phones)
       if (this.handLostStreak > 10) {
         this.gunLocked = false;
@@ -371,15 +374,15 @@ export class MediaPipeGestureTracker {
     const wPinky = this.fingerMetrics(wWrist, wlm[17], wlm[18], wlm[19], wlm[20]);
 
     // Index finger straight / pointing forward
-    const indexExtended = wIdx.reach > 1.5 && wIdx.pipAngle > 2.35;
+    const indexExtended = wIdx.reach > 1.4 && wIdx.pipAngle > 2.2;
 
     // Other fingers curled into the palm
-    const isCurled = (m: FingerMetrics) => m.reach < 1.5 || m.pipAngle < 2.15;
+    const isCurled = (m: FingerMetrics) => m.reach < 1.55 || m.pipAngle < 2.2;
     const curledCount =
       (isCurled(wMid) ? 1 : 0) + (isCurled(wRing) ? 1 : 0) + (isCurled(wPinky) ? 1 : 0);
 
     // Index must clearly lead the middle finger (also protects against open palm / fist)
-    const indexLeadsMiddle = wIdx.reach > wMid.reach * 1.1;
+    const indexLeadsMiddle = wIdx.reach > wMid.reach * 1.06;
 
     const rawGunDetected = indexExtended && curledCount >= 2 && indexLeadsMiddle;
 
@@ -393,6 +396,12 @@ export class MediaPipeGestureTracker {
       // Longer release delay so the gun does not vanish while firing (recoil shakes the hand)
       if (this.gunLostStreak > 9) this.gunLocked = false;
     }
+
+    this.debugText =
+      `hand: YES  delegate:${this.handDelegate}\n` +
+      `index reach:${wIdx.reach.toFixed(2)} ang:${wIdx.pipAngle.toFixed(2)} ext:${indexExtended ? 'Y' : 'N'}\n` +
+      `mid:${wMid.reach.toFixed(2)}/${wMid.pipAngle.toFixed(2)} ring:${wRing.reach.toFixed(2)}/${wRing.pipAngle.toFixed(2)} pinky:${wPinky.reach.toFixed(2)}/${wPinky.pipAngle.toFixed(2)}\n` +
+      `curled:${curledCount}/3 lead:${indexLeadsMiddle ? 'Y' : 'N'}  RAW:${rawGunDetected ? 'GUN' : 'no'}  LOCK:${this.gunLocked ? 'ON' : 'off'}`;
 
     // ---- Screen-space geometry (aspect-correct + cover-crop-correct) ----
     const wrist = lm[0];
