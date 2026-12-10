@@ -9,14 +9,15 @@ import {
   ARGunRig,
   createAimReticle,
   createARGunModel,
+  loadGunModel,
   createGuardianBox,
   createHangingTargetModel,
+  createTargetFaceTexture,
   GuardianBoxRig,
   HangingTargetRig,
-  LoadedGameModels,
-  loadGameModels,
   TARGET_BOARD_HEIGHT,
   TARGET_BOARD_WIDTH,
+  TARGET_CHEST_OFFSET_Y,
 } from '../game/models';
 import { SpatialTracker } from '../game/spatialTracking';
 import {
@@ -90,12 +91,51 @@ const _ndc = new THREE.Vector2();
 const _floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -FLOOR_Y);
 const _lookTarget = new THREE.Vector3();
 const _boardNormal = new THREE.Vector3();
-const _shotRaycaster = new THREE.Raycaster();
-const _quatA = new THREE.Quaternion();
-const _unitZ = new THREE.Vector3(0, 0, 1);
 
 const BOARD_HALF_W = TARGET_BOARD_WIDTH * 0.5;
 const BOARD_HALF_H = TARGET_BOARD_HEIGHT * 0.5;
+
+/** Evaluates B-27 silhouette & stadium chest ring scoring from board-local (lx, ly) meters */
+function evaluateSilhouetteHit(
+  lx: number,
+  ly: number,
+): { onSilhouette: boolean; zone: 'bullseye' | 'inner' | 'outer'; points: number } {
+  const ax = Math.abs(lx);
+  // 1. Check stadium rings centered on chest (0, TARGET_CHEST_OFFSET_Y)
+  // Chest rings in canvas pixels (512x768 -> 0.78m x 1.18m):
+  // X ring: halfW=44px (0.067m), halfH=72px (0.11m)
+  // 9 ring: halfW=74px (0.113m), halfH=118px (0.181m)
+  // 8 ring: halfW=106px (0.161m), halfH=164px (0.252m)
+  // 7 ring: halfW=138px (0.210m), halfH=214px (0.329m)
+  const dyChest = ly - TARGET_CHEST_OFFSET_Y;
+  const inStadium = (hw: number, hh: number) => {
+    const straight = Math.max(0, hh - hw);
+    const clampedY = Math.max(-straight, Math.min(straight, dyChest));
+    return Math.hypot(ax, dyChest - clampedY) <= hw;
+  };
+
+  if (inStadium(0.068, 0.112)) {
+    return { onSilhouette: true, zone: 'bullseye', points: 100 };
+  }
+  if (inStadium(0.114, 0.182)) {
+    return { onSilhouette: true, zone: 'inner', points: 75 };
+  }
+  if (inStadium(0.212, 0.332)) {
+    return { onSilhouette: true, zone: 'outer', points: 50 };
+  }
+
+  // 2. Check torso, neck, and head silhouette bounds
+  const inTorso = ax <= 0.255 && ly >= -0.525 && ly <= 0.17;
+  const inShoulders = ax <= 0.22 && ly > 0.17 && ly <= 0.25;
+  const inNeck = ax <= 0.085 && ly > 0.25 && ly <= 0.34;
+  const inHead = Math.hypot(ax / 0.105, (ly - 0.435) / 0.118) <= 1.0;
+
+  if (inTorso || inShoulders || inNeck || inHead) {
+    return { onSilhouette: true, zone: 'outer', points: 25 };
+  }
+
+  return { onSilhouette: false, zone: 'outer', points: 0 };
+}
 
 export const ARGameViewport: React.FC<ARGameViewportProps> = ({
   phase,
@@ -207,13 +247,23 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
 
     // 3. Procedural textures & persistent 3D rigs
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
+    const targetFaceTex = createTargetFaceTexture(maxAniso);
     const guardianBox: GuardianBoxRig = createGuardianBox(maxAniso);
     scene.add(guardianBox.root);
 
-    // GLB models (Samurai Edge pistol + shooting-range target) load asynchronously
-    let gameModels: LoadedGameModels | null = null;
+    // Samurai Edge pistol (GLB) - built as soon as the model file has loaded
     let gunRig: ARGunRig | null = null;
-    let pendingLevelStart: number | null = null;
+    loadGunModel(maxAniso)
+      .then((gunScene) => {
+        if (disposed) return;
+        const rig = createARGunModel(gunScene);
+        rig.root.visible = false;
+        scene.add(rig.root);
+        gunRig = rig;
+      })
+      .catch((err) => {
+        console.error('Failed to load pistol model (assets/models/samurai-edge.glb):', err);
+      });
 
     const aimReticle: AimReticleRig = createAimReticle();
     scene.add(aimReticle.root);
@@ -222,23 +272,9 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
     const mpTracker = new MediaPipeGestureTracker();
     const spatialTracker = new SpatialTracker();
 
-    // Load the pistol + target GLB models, then build the gun rig and start any queued level
-    loadGameModels(maxAniso)
-      .then((models) => {
-        if (disposed) return;
-        gameModels = models;
-        const rig = createARGunModel(models.gunScene);
-        rig.root.visible = false;
-        scene.add(rig.root);
-        gunRig = rig;
-        if (pendingLevelStart !== null) beginLevel(pendingLevelStart);
-      })
-      .catch((err) => {
-        console.error('Failed to load game models (assets/models/*.glb):', err);
-      });
-
     // 5. Mutable simulation state
     let cameraActive = false;
+    let isMirroredStream = false;
     let cameraError: string | null = null;
     let currentStream: MediaStream | null = null;
     let activeTargets: ActiveTarget[] = [];
@@ -372,6 +408,17 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
         });
         videoEl.muted = true;
         videoEl.setAttribute('playsinline', 'true');
+        const videoTrack = stream.getVideoTracks()[0];
+        const trackFacing = videoTrack?.getSettings?.().facingMode;
+        if (trackFacing === 'environment') {
+          isMirroredStream = false;
+        } else if (trackFacing === 'user') {
+          isMirroredStream = true;
+        } else {
+          // Desktop webcams without facingMode metadata default to front/user-facing
+          isMirroredStream = facing === 'user' || !('ontouchstart' in window);
+        }
+        videoEl.style.transform = isMirroredStream ? 'scaleX(-1)' : '';
         videoEl.srcObject = stream;
         try {
           await videoEl.play();
@@ -382,6 +429,8 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
         fallbackBackdrop.visible = false;
       } catch (err) {
         cameraActive = false;
+        isMirroredStream = false;
+        videoEl.style.transform = '';
         cameraError = describeCameraError(err);
         fallbackBackdrop.visible = true;
       } finally {
@@ -413,9 +462,12 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
 
     // Helper: Spawn next target according to level design
     const spawnTarget = (lvlIdx: number, slotIndex: number) => {
-      if (!gameModels) return;
       const lvl = GAME_LEVELS[lvlIdx] ?? GAME_LEVELS[0];
-      const rig = createHangingTargetModel(gameModels.targetScene, TARGET_BOARD_HEIGHT);
+      const rig = createHangingTargetModel(
+        targetFaceTex,
+        TARGET_BOARD_WIDTH,
+        TARGET_BOARD_HEIGHT,
+      );
 
       let azDeg = 0;
       if (lvl.fixedAzimuths && lvl.fixedAzimuths.length > 0) {
@@ -470,12 +522,6 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
     };
 
     const beginLevel = (lvlIdx: number) => {
-      if (!gameModels) {
-        // Models are still downloading - start this level as soon as they are ready
-        pendingLevelStart = lvlIdx;
-        return;
-      }
-      pendingLevelStart = null;
       clearAllTargets();
       const lvl = GAME_LEVELS[lvlIdx] ?? GAME_LEVELS[0];
       spawnedInLevel = 0;
@@ -518,11 +564,8 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
 
     const ejectBrassCasing = () => {
       const mesh = new THREE.Mesh(casingGeo, casingMat);
-      if (gunRig) {
-        gunRig.slide.getWorldPosition(_vec3A);
-      } else {
-        _vec3A.copy(camera.position);
-      }
+      if (gunRig) gunRig.slide.getWorldPosition(_vec3A);
+      else _vec3A.copy(camera.position);
       mesh.position.copy(_vec3A);
       scene.add(mesh);
       const right = new THREE.Vector3(1, 0.8, 0.2).applyQuaternion(camera.quaternion).normalize();
@@ -613,12 +656,13 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
 
     const onPointerUp = () => {
       const elapsed = performance.now() - pointerDownTime;
-      // Quick tap without dragging fires in Simulator Mode (when MediaPipe hand isn't present)
+      const allowSimFire = !cameraActive || simModeRef.current;
+      // Quick tap without dragging fires in Simulator Mode (when no camera or Sim Aim Override enabled)
       if (
         isDraggingLook &&
         pointerMovedDist < 10 &&
         elapsed < 260 &&
-        simModeRef.current &&
+        allowSimFire &&
         phaseRef.current === 'playing' &&
         simGunActive
       ) {
@@ -630,7 +674,7 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Space' && phaseRef.current === 'playing') {
         e.preventDefault();
-        if (simModeRef.current && simGunActive) {
+        if ((!cameraActive || simModeRef.current) && simGunActive) {
           simRecoilQueue = true;
         }
       } else if (e.code === 'KeyR' && phaseRef.current === 'playing') {
@@ -677,62 +721,32 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
       ejectBrassCasing();
 
       // Determine final impact with precision dispersion based on hand steadiness
-      if (rayHitTarget && rayHitPoint && !rayHitTarget.destroyed && gameModels) {
+      if (rayHitTarget && rayHitPoint && !rayHitTarget.destroyed) {
         const disp = aimInfo.dispersionRadiusMeters;
         const spreadAngle = Math.random() * Math.PI * 2;
         const spreadR = Math.pow(Math.random(), 0.75) * disp * (1.05 - stability * 0.55);
-        const board = rayHitTarget.rig.boardGroup;
 
-        // Convert the aimed point into target-local space and add the dispersion offset
-        board.updateMatrixWorld(true);
+        // Convert hit point into target board local space
         _vec3B.copy(rayHitPoint);
-        board.worldToLocal(_vec3B);
+        rayHitTarget.rig.boardGroup.worldToLocal(_vec3B);
+
         const localX = _vec3B.x + Math.cos(spreadAngle) * spreadR;
         const localY = _vec3B.y + Math.sin(spreadAngle) * spreadR;
 
-        // Fire a ray straight into the 3D target from the displaced point - only the real
-        // silhouette of the model can be hit (spread that lands off the body is a miss).
-        board.getWorldQuaternion(_quatA);
-        _vec3C.set(localX, localY, 0.6);
-        board.localToWorld(_vec3C);
-        _boardNormal.set(0, 0, -1).applyQuaternion(_quatA);
-        _shotRaycaster.set(_vec3C, _boardNormal);
-        const shotHits = _shotRaycaster.intersectObject(rayHitTarget.rig.hitDisc, false);
-
-        if (shotHits.length > 0) {
-          const shot = shotHits[0];
-
-          // World-space impact point and surface normal
-          _vec3A.copy(shot.point);
-          if (shot.face) {
-            _boardNormal.copy(shot.face.normal).transformDirection(shot.object.matrixWorld);
-          } else {
-            _boardNormal.set(0, 0, 1).applyQuaternion(_quatA);
-          }
-
-          // Stick 3D bullet hole decal onto the target surface (aligned to its normal)
-          _vec3B.copy(_vec3A);
-          board.worldToLocal(_vec3B);
-          _quatA.invert();
-          const localNormal = _boardNormal.clone().applyQuaternion(_quatA);
+        if (Math.abs(localX) <= BOARD_HALF_W && Math.abs(localY) <= BOARD_HALF_H) {
+          // Stick 3D bullet hole decal right onto the target sheet face
           const hole = new THREE.Mesh(decalGeo, decalMat);
+          hole.position.set(localX, localY, 0.002);
           const rim = new THREE.Mesh(decalRimGeo, decalRimMat);
-          hole.position.copy(_vec3B).addScaledVector(localNormal, 0.003);
-          rim.position.copy(_vec3B).addScaledVector(localNormal, 0.0015);
-          hole.quaternion.setFromUnitVectors(_unitZ, localNormal);
-          rim.quaternion.copy(hole.quaternion);
+          rim.position.set(localX, localY, 0.001);
           rayHitTarget.rig.decalGroup.add(hole, rim);
 
-          const evalHit = shot.uv
-            ? gameModels.sampleTargetZone(shot.uv.x, shot.uv.y)
-            : { onSilhouette: false, zone: 'outer' as const, points: 0 };
+          const evalHit = evaluateSilhouetteHit(localX, localY);
           const { zone, points: pts } = evalHit;
 
-          // Apply physical pendulum impulse to the hanging target
-          const hitLocalX = _vec3B.x;
-          const hitLocalY = _vec3B.y;
-          rayHitTarget.pendulumVelX += 4.8 + (hitLocalY / BOARD_HALF_H) * 2.2;
-          rayHitTarget.pendulumVelZ -= (hitLocalX / BOARD_HALF_W) * 3.8;
+          // Apply physical pendulum impulse to the hanging target board
+          rayHitTarget.pendulumVelX += 4.8 + (localY / BOARD_HALF_H) * 2.2;
+          rayHitTarget.pendulumVelZ -= (localX / BOARD_HALF_W) * 3.8;
 
           if (evalHit.onSilhouette) {
             shotsHit++;
@@ -744,7 +758,8 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
             audioEngine.playTargetHit(zone);
 
             // World burst sparks at impact
-            _vec3C.copy(_vec3A).addScaledVector(_boardNormal, 0.05);
+            _vec3C.set(localX, localY, 0.05);
+            rayHitTarget.rig.boardGroup.localToWorld(_vec3C);
             spawnBurstParticles(_vec3C, zone === 'bullseye' ? 0xfbbf24 : 0x38bdf8, 8);
 
             rayHitTarget.hitsRemaining--;
@@ -828,10 +843,9 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
       fallbackBackdrop.visible = !cameraActive;
 
       // Process MediaPipe Hand & Foot landmarks if camera active
-      const mirrored = cameraFacingRef.current === 'user';
       const mpState: HandGestureState = cameraActive
         ? mpTracker.processVideoFrame(videoEl, nowMs, {
-            mirrored,
+            mirrored: isMirroredStream,
             checkFeet: isLookingDown && curPhase === 'playing',
           })
         : {
@@ -856,8 +870,9 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
       const isLookingAtFeet =
         isLookingDown && (!cameraActive || nowMs - lastFeetSeenMs < 800);
 
-      // Resolve effective gesture (live MediaPipe hand OR desktop sim fallback when hand not visible)
-      const useSimGun = simModeRef.current && !mpState.isGunPose && simGunActive;
+
+      // When camera is active, strictly require the hand gun gesture unless user turns on Sim Aim Override
+      const useSimGun = (!cameraActive || simModeRef.current) && !mpState.isGunPose && simGunActive;
       const effectiveGunPose = mpState.isGunPose || (curPhase === 'playing' && useSimGun);
       const effAimX = mpState.isGunPose ? mpState.aimScreenX : simAimX;
       const effAimY = mpState.isGunPose ? mpState.aimScreenY : simAimY;
@@ -1053,11 +1068,10 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
             aimInfo.distanceMeters = hit.distance;
             aimInfo.dispersionRadiusMeters = dispRadius;
 
-            // Hit zone evaluation from the target texture under the aim point
-            const aimEval =
-              hit.uv && gameModels
-                ? gameModels.sampleTargetZone(hit.uv.x, hit.uv.y)
-                : { onSilhouette: false, zone: 'outer' as const, points: 0 };
+            // Local hit zone evaluation on B-27 silhouette rings
+            _vec3B.copy(hit.point);
+            targetObj.rig.boardGroup.worldToLocal(_vec3B);
+            const aimEval = evaluateSilhouetteHit(_vec3B.x, _vec3B.y);
             aimInfo.zone = aimEval.onSilhouette ? aimEval.zone : 'none';
 
             // Place 3D targeting circle right in front of the board face
@@ -1256,6 +1270,7 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
       }
       mpTracker.dispose();
       spatialTracker.dispose();
+      targetFaceTex.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === mountEl) {
         mountEl.removeChild(renderer.domElement);
@@ -1276,9 +1291,7 @@ export const ARGameViewport: React.FC<ARGameViewportProps> = ({
         playsInline
         muted
         autoPlay
-        className={`absolute inset-0 w-full h-full object-cover z-0 ${
-          cameraFacing === 'user' ? '-scale-x-100' : ''
-        }`}
+        className="absolute inset-0 w-full h-full object-cover z-0"
       />
       {/* Dedicated Three.js WebGL Mount Container */}
       <div

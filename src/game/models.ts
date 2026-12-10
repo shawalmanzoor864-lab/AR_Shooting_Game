@@ -16,14 +16,45 @@ export interface ARGunRig {
   laserBeam: THREE.Mesh;
 }
 
+// ---------------------------------------------------------------------------
+// Samurai Edge pistol (GLB served from /public/assets/models)
+// ---------------------------------------------------------------------------
+const GUN_MODEL_FILE = 'assets/models/samurai-edge.glb';
+
+// Samurai Edge GLB: muzzle points toward -X, grip toward +X, up = +Y, ~0.229 m long, centred.
+// Game rig convention: barrel points along +Z (Object3D.lookAt aims +Z at the aim point).
+const GUN_FORWARD_OFFSET_Z = 0.05; // slides the gun forward so the grip sits near the hand anchor
+const GUN_BORE_Y = 0.052;
+const GUN_MUZZLE_Z = 0.114 + GUN_FORWARD_OFFSET_Z + 0.01;
+
+const normName = (n: string) => n.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+export async function loadGunModel(maxAnisotropy: number): Promise<THREE.Object3D> {
+  const base = (((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL) ?? '/');
+  const gltf = await new GLTFLoader().loadAsync(`${base}${GUN_MODEL_FILE}`);
+  gltf.scene.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.frustumCulled = false;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mats) {
+      const std = m as THREE.MeshStandardMaterial;
+      for (const tex of [std.map, std.normalMap, std.metalnessMap, std.aoMap]) {
+        if (tex) tex.anisotropy = maxAnisotropy;
+      }
+    }
+  });
+  return gltf.scene;
+}
+
 export interface HangingTargetRig {
   root: THREE.Group;
   boardGroup: THREE.Group;
-  /** The target mesh itself - used for aiming / hit raycasts so only the real silhouette is hittable */
   hitDisc: THREE.Mesh;
   stringMesh: THREE.Mesh;
   trolleyMesh: THREE.Mesh;
   decalGroup: THREE.Group;
+  faceMaterial: THREE.MeshStandardMaterial;
 }
 
 export interface GuardianBoxRig {
@@ -42,129 +73,133 @@ export interface AimReticleRig {
   innerMaterial: THREE.MeshBasicMaterial;
 }
 
-export interface TargetZoneResult {
-  onSilhouette: boolean;
-  zone: 'bullseye' | 'inner' | 'outer';
-  points: number;
-}
-
-export interface LoadedGameModels {
-  gunScene: THREE.Object3D;
-  targetScene: THREE.Object3D;
-  /** Scores a hit from the UV coordinates of a raycast intersection on the target mesh */
-  sampleTargetZone: (u: number, v: number) => TargetZoneResult;
-}
-
-// ---------------------------------------------------------------------------
-// Model files (served from /public/assets/models)
-// ---------------------------------------------------------------------------
-const GUN_MODEL_FILE = 'assets/models/samurai-edge.glb';
-const TARGET_MODEL_FILE = 'assets/models/shooting-range-target.glb';
-
-// The shooting-range-target.glb figure is 1.8 m tall and stands on a wooden stand.
-// The chest/head "bust" (the part with the scoring rings) spans y = 0.62 .. 1.80 m, which is
-// 1.18 m tall - exactly the old board height. The game's "board centre" is the bust centre.
-export const TARGET_BOARD_WIDTH = 0.79;
+export const TARGET_BOARD_WIDTH = 0.78;
 export const TARGET_BOARD_HEIGHT = 1.18;
-const TARGET_MODEL_OFFSET_Y = -1.2; // moves the bust centre to local y = 0
-const TARGET_MODEL_OFFSET_Z = 0.011; // puts the front face at ~ +0.02 like the old board
+export const TARGET_CHEST_OFFSET_Y = -0.105; // Local Y of the X-ring center on the board
 
-// Samurai Edge GLB: muzzle points toward -X, grip toward +X, up = +Y, ~0.229 m long, centred.
-// Game rig convention: barrel points along +Z (Object3D.lookAt aims +Z at the aim point).
-const GUN_FORWARD_OFFSET_Z = 0.05; // slides the gun forward so the grip sits near the hand anchor
-const GUN_BORE_Y = 0.052;
-const GUN_MUZZLE_Z = 0.114 + GUN_FORWARD_OFFSET_Z + 0.01;
+export function createTargetFaceTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const w = 512;
+  const h = 768;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
 
-const normName = (n: string) => n.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const cx = w / 2;
 
-function buildZoneSampler(map: THREE.Texture | null): (u: number, v: number) => TargetZoneResult {
-  // Read the target texture once so hits can be scored from the colour / position under the bullet.
-  let data: Uint8ClampedArray | null = null;
-  let texW = 1;
-  let texH = 1;
-  const img = map?.image as (CanvasImageSource & { width: number; height: number }) | undefined;
-  if (img && img.width > 0 && img.height > 0) {
-    try {
-      texW = img.width;
-      texH = img.height;
-      const canvas = document.createElement('canvas');
-      canvas.width = texW;
-      canvas.height = texH;
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (ctx) {
-        ctx.drawImage(img, 0, 0, texW, texH);
-        data = ctx.getImageData(0, 0, texW, texH).data;
-      }
-    } catch {
-      data = null;
-    }
+  // Off-white shooting range cardstock background
+  ctx.fillStyle = '#F5F3EE';
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle paper/cardboard grain
+  for (let i = 0; i < 2400; i++) {
+    const x = Math.random() * w;
+    const y = Math.random() * h;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.022)' : 'rgba(255,255,255,0.03)';
+    ctx.fillRect(x, y, 2, 2);
   }
 
-  return (u: number, v: number): TargetZoneResult => {
-    // Ring geometry measured on the 1024 x 1024 base colour texture (pixels)
-    const px = u * 1024;
-    const py = v * 1024;
-    const chest = Math.hypot(px - 212, py - 759);
-    const head = Math.hypot(px - 104, py - 507);
+  // Thin outer range sheet border
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.16)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(8, 8, w - 16, h - 16);
 
-    if (chest <= 24 || head <= 14) return { onSilhouette: true, zone: 'bullseye', points: 100 };
-    if (chest <= 60 || head <= 28) return { onSilhouette: true, zone: 'inner', points: 75 };
-    if (chest <= 86 || head <= 41) return { onSilhouette: true, zone: 'outer', points: 50 };
+  // Draw bold black human silhouette (head, ears/jaw, neck, shoulders, torso)
+  ctx.fillStyle = '#090B0E';
+  ctx.beginPath();
 
-    if (data) {
-      const x = Math.min(texW - 1, Math.max(0, Math.floor(u * texW)));
-      const y = Math.min(texH - 1, Math.max(0, Math.floor(v * texH)));
-      const i = (y * texW + x) * 4;
-      const r = data[i];
-      const g = data[i + 1];
-      const b = data[i + 2];
-      // Orange / brown pixels belong to the wooden stand - it is not a scoring surface
-      const isWood = r > 90 && r > g && g > b && r - b > 25;
-      if (isWood) return { onSilhouette: false, zone: 'outer', points: 0 };
-    }
-    return { onSilhouette: true, zone: 'outer', points: 25 };
+  // Bottom left of torso
+  ctx.moveTo(cx - 148, h - 42);
+  // Left waist/arm taper up to shoulder
+  ctx.bezierCurveTo(cx - 156, 520, cx - 178, 410, cx - 170, 295);
+  // Left shoulder curve to neck
+  ctx.bezierCurveTo(cx - 166, 250, cx - 122, 236, cx - 68, 224);
+  // Left neck up to jaw
+  ctx.bezierCurveTo(cx - 52, 214, cx - 48, 198, cx - 50, 180);
+  // Left jaw & subtle ear notch
+  ctx.bezierCurveTo(cx - 58, 168, cx - 64, 152, cx - 62, 134);
+  ctx.lineTo(cx - 72, 126);
+  ctx.lineTo(cx - 64, 114);
+  // Left skull up to crown
+  ctx.bezierCurveTo(cx - 76, 62, cx - 48, 28, cx, 28);
+  // Right skull down to ear
+  ctx.bezierCurveTo(cx + 48, 28, cx + 76, 62, cx + 64, 114);
+  ctx.lineTo(cx + 72, 126);
+  ctx.lineTo(cx + 62, 134);
+  // Right jaw & neck
+  ctx.bezierCurveTo(cx + 64, 152, cx + 58, 168, cx + 50, 180);
+  ctx.bezierCurveTo(cx + 48, 198, cx + 52, 214, cx + 68, 224);
+  // Right shoulder curve
+  ctx.bezierCurveTo(cx + 122, 236, cx + 166, 250, cx + 170, 295);
+  // Right arm/torso down to bottom right
+  ctx.bezierCurveTo(cx + 178, 410, cx + 156, 520, cx + 148, h - 42);
+  ctx.closePath();
+  ctx.fill();
+
+  // Helper to draw concentric stadium/pill-shaped scoring rings inside torso
+  const drawStadiumRing = (halfW: number, halfH: number, centerY: number, lineWidth: number) => {
+    const r = halfW;
+    const straight = Math.max(0, halfH - r);
+    ctx.beginPath();
+    ctx.moveTo(cx - r, centerY - straight);
+    ctx.arc(cx, centerY - straight, r, Math.PI, 0, false);
+    ctx.lineTo(cx + r, centerY + straight);
+    ctx.arc(cx, centerY + straight, r, 0, Math.PI, false);
+    ctx.closePath();
+    ctx.lineWidth = lineWidth;
+    ctx.strokeStyle = '#F8FAFC';
+    ctx.stroke();
   };
-}
 
-export async function loadGameModels(maxAnisotropy: number): Promise<LoadedGameModels> {
-  const base = (((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL) ?? '/');
-  const loader = new GLTFLoader();
-  const [gunGltf, targetGltf] = await Promise.all([
-    loader.loadAsync(`${base}${GUN_MODEL_FILE}`),
-    loader.loadAsync(`${base}${TARGET_MODEL_FILE}`),
-  ]);
+  // Chest center corresponds to local Y = -0.105m -> canvas Y = (0.5 - (-0.105 / 1.18)) * 768 ~= 452
+  const chestY = 452;
 
-  const tune = (root: THREE.Object3D) => {
-    root.traverse((obj) => {
-      const mesh = obj as THREE.Mesh;
-      if (!mesh.isMesh) return;
-      mesh.frustumCulled = false;
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const m of mats) {
-        const std = m as THREE.MeshStandardMaterial;
-        for (const tex of [std.map, std.normalMap, std.metalnessMap, std.aoMap]) {
-          if (tex) tex.anisotropy = maxAnisotropy;
-        }
-      }
-    });
-  };
-  tune(gunGltf.scene);
-  tune(targetGltf.scene);
+  // Rings matching B-27 reference: 7, 8, 9, inner 10-halo, and X bullseye
+  const ringSpecs = [
+    { halfW: 138, halfH: 214, lw: 2.8 }, // Ring 7
+    { halfW: 106, halfH: 164, lw: 2.6 }, // Ring 8
+    { halfW: 74, halfH: 118, lw: 2.6 },  // Ring 9
+    { halfW: 44, halfH: 72, lw: 2.2 },   // Outer X halo
+    { halfW: 26, halfH: 44, lw: 2.6 },   // Inner X ring
+  ];
 
-  let targetMap: THREE.Texture | null = null;
-  targetGltf.scene.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (mesh.isMesh && !targetMap) {
-      const m = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
-      targetMap = m.map ?? null;
-    }
-  });
+  for (const spec of ringSpecs) {
+    drawStadiumRing(spec.halfW, spec.halfH, chestY, spec.lw);
+  }
 
-  return {
-    gunScene: gunGltf.scene,
-    targetScene: targetGltf.scene,
-    sampleTargetZone: buildZoneSampler(targetMap),
-  };
+  // White ring numbers (7, 8, 9 on top, bottom, left, right + bold X in center)
+  ctx.fillStyle = '#F8FAFC';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '700 20px "Plus Jakarta Sans", sans-serif';
+
+  const labels: Array<{ text: string; rx: number; ry: number }> = [
+    { text: '7', rx: 0, ry: -194 },
+    { text: '7', rx: 0, ry: 194 },
+    { text: '7', rx: -122, ry: 0 },
+    { text: '7', rx: 122, ry: 0 },
+    { text: '8', rx: 0, ry: -146 },
+    { text: '8', rx: 0, ry: 146 },
+    { text: '8', rx: -90, ry: 0 },
+    { text: '8', rx: 90, ry: 0 },
+    { text: '9', rx: 0, ry: -98 },
+    { text: '9', rx: 0, ry: 98 },
+    { text: '9', rx: -59, ry: 0 },
+    { text: '9', rx: 59, ry: 0 },
+  ];
+
+  for (const lbl of labels) {
+    ctx.fillText(lbl.text, cx + lbl.rx, chestY + lbl.ry);
+  }
+
+  // Bold center X
+  ctx.font = '700 32px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText('X', cx, chestY + 1);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = maxAnisotropy;
+  return texture;
 }
 
 export function createGuardianFloorTexture(maxAnisotropy: number): THREE.CanvasTexture {
@@ -301,7 +336,8 @@ export function createARGunModel(gunScene: THREE.Object3D): ARGunRig {
 }
 
 export function createHangingTargetModel(
-  targetScene: THREE.Object3D,
+  faceTexture: THREE.Texture,
+  boardWidth = TARGET_BOARD_WIDTH,
   boardHeight = TARGET_BOARD_HEIGHT,
 ): HangingTargetRig {
   const root = new THREE.Group();
@@ -321,46 +357,61 @@ export function createHangingTargetModel(
   root.add(trolleyMesh);
 
   // 2. Taut vertical suspension string (unit height = 1, scaled dynamically)
-  const stringMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.009, 0.009, 1, 8),
-    new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.65, metalness: 0.1 }),
-  );
+  const stringGeo = new THREE.CylinderGeometry(0.009, 0.009, 1, 8);
+  const stringMat = new THREE.MeshStandardMaterial({
+    color: 0xe2e8f0,
+    roughness: 0.65,
+    metalness: 0.1,
+  });
+  const stringMesh = new THREE.Mesh(stringGeo, stringMat);
   root.add(stringMesh);
 
-  // 3. The shooting-range target model (bust centred on the board origin)
-  const model = targetScene.clone(true);
-  model.position.set(0, TARGET_MODEL_OFFSET_Y, TARGET_MODEL_OFFSET_Z);
-  boardGroup.add(model);
-
-  let hitDisc: THREE.Mesh | null = null;
-  model.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (mesh.isMesh && !hitDisc) hitDisc = mesh;
+  // 3. Heavy kraft/cardboard target backing slab
+  const backingMat = new THREE.MeshStandardMaterial({
+    color: 0x8b7355,
+    roughness: 0.88,
+    metalness: 0.04,
   });
-  if (!hitDisc) {
-    throw new Error('shooting-range-target.glb contains no mesh');
-  }
+  const backingMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(boardWidth + 0.03, boardHeight + 0.03, 0.036),
+    backingMat,
+  );
+  boardGroup.add(backingMesh);
 
-  // 4. Steel hanger: short rod from the top of the head up to the string eyelet
+  // 4. Steel top hanger clamp bar & eyelet
   const rimMat = new THREE.MeshStandardMaterial({
     color: 0x94a3b8,
     roughness: 0.32,
     metalness: 0.85,
   });
-  const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.1, 8), rimMat);
-  rod.position.set(0, halfH + 0.06, 0);
-  boardGroup.add(rod);
+  const clampBar = new THREE.Mesh(
+    new THREE.BoxGeometry(boardWidth + 0.05, 0.055, 0.054),
+    rimMat,
+  );
+  clampBar.position.set(0, halfH + 0.025, 0);
+  boardGroup.add(clampBar);
 
-  const bracketMesh = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.04, 0.05), rimMat);
-  bracketMesh.position.set(0, halfH + 0.085, 0);
+  const bracketMesh = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.06, 0.06), rimMat);
+  bracketMesh.position.set(0, halfH + 0.06, 0);
   boardGroup.add(bracketMesh);
 
   const eyelet = new THREE.Mesh(new THREE.TorusGeometry(0.038, 0.01, 8, 16), rimMat);
   eyelet.position.set(0, halfH + 0.11, 0);
   boardGroup.add(eyelet);
 
-  // 5. Decal group for 3D bullet holes stuck onto the target
+  // 5. Front B-27 silhouette face
+  const faceMaterial = new THREE.MeshStandardMaterial({
+    map: faceTexture,
+    roughness: 0.68,
+    metalness: 0.03,
+  });
+  const hitDisc = new THREE.Mesh(new THREE.PlaneGeometry(boardWidth, boardHeight), faceMaterial);
+  hitDisc.position.z = 0.02;
+  boardGroup.add(hitDisc);
+
+  // 6. Decal group for 3D bullet holes stuck onto the board
   const decalGroup = new THREE.Group();
+  decalGroup.position.z = 0.024;
   boardGroup.add(decalGroup);
 
   return {
@@ -370,6 +421,7 @@ export function createHangingTargetModel(
     stringMesh,
     trolleyMesh,
     decalGroup,
+    faceMaterial,
   };
 }
 

@@ -67,10 +67,7 @@ export default function App() {
   const [phase, setPhase] = useState<GamePhase>('menu');
   const [levelIndex, setLevelIndex] = useState<number>(0);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
-  // Touch phones: real hand gesture only (sim gun is for desktop testing)
-  const [simModeEnabled, setSimModeEnabled] = useState<boolean>(
-    () => !(typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches),
-  );
+  const [simModeEnabled, setSimModeEnabled] = useState<boolean>(false);
   const [cameraFacing, setCameraFacing] = useState<'environment' | 'user'>('environment');
   const [muted, setMuted] = useState<boolean>(false);
   const [showSimControls, setShowSimControls] = useState<boolean>(false);
@@ -321,6 +318,24 @@ export default function App() {
         </div>
       )}
 
+      {/* LIVE FINGER-GUN AIM SIGHT PIP (When gun gesture active before board lock) */}
+      {phase === 'playing' &&
+        hud.gesture.isGunPose &&
+        !hud.aimInfo.hasTargetLock &&
+        !hud.isLookingAtFeet && (
+          <div
+            className="pointer-events-none fixed z-20 -translate-x-1/2 -translate-y-1/2"
+            style={{
+              left: `${Math.round(hud.gesture.aimScreenX * 1000) / 10}%`,
+              top: `${Math.round(hud.gesture.aimScreenY * 1000) / 10}%`,
+            }}
+          >
+            <div className="w-7 h-7 rounded-full border border-cyan-400/75 flex items-center justify-center">
+              <div className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+            </div>
+          </div>
+        )}
+
       {/* BOTTOM GESTURE TELEMETRY & OPTIONAL SIMULATOR CONTROLS */}
       {phase === 'playing' && (
         <div className="pointer-events-none absolute bottom-3 inset-x-3 sm:inset-x-5 z-20 flex flex-col sm:flex-row items-start sm:items-end justify-between gap-3">
@@ -328,7 +343,15 @@ export default function App() {
           <div className="pointer-events-auto bg-[#0C121B]/85 border border-slate-700/70 rounded-xl px-3 py-2 sm:px-3.5 sm:py-2.5 text-[11px] sm:text-xs max-w-[68vw] sm:max-w-xs">
             <div className="flex items-center justify-between gap-4">
               <span className="flex items-center gap-1.5 font-medium text-slate-200">
-                <Hand className="w-3.5 h-3.5 text-cyan-400" />
+                <Hand
+                  className={`w-3.5 h-3.5 ${
+                    hud.gesture.isGunPose
+                      ? 'text-emerald-400'
+                      : hud.gesture.handDetected
+                        ? 'text-amber-400'
+                        : 'text-cyan-400'
+                  }`}
+                />
                 {hud.gesture.isGunPose
                   ? 'Hand Gun Active'
                   : hud.gesture.handDetected
